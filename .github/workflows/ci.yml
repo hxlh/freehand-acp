@@ -36,7 +36,7 @@ jobs:
       - name: acp-tck (protocol v1) against the adapter and the fake freehand
         run: |
           mkdir -p "$RUNNER_TEMP/wd" "$RUNNER_TEMP/fh" "$RUNNER_TEMP/acp"
-          uvx --from git+https://github.com/agentclientprotocol/acp-tck@v0.5.0 acp-tck \
+          uvx --python 3.14 --from git+https://github.com/agentclientprotocol/acp-tck@v0.5.0 acp-tck \
             --agent-cwd "$RUNNER_TEMP/wd" \
             --agent-env FREEHAND_ACP_FREEHAND="$PWD/.venv/bin/python $PWD/tests/fake_freehand.py" \
             --agent-env FREEHAND_HOME="$RUNNER_TEMP/fh" \
