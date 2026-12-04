@@ -123,7 +123,7 @@ def first_message(d: Path) -> str | None:
     return task.strip() or None
 
 
-def replay(d: Path, first_prompt: str | None) -> list[Any]:
+def replay(d: Path, first_prompt: str | None, *, terminal: bool = False) -> list[Any]:
     """The conversation so far as updates, from the session's journal."""
     out: list[Any] = []
     first = first_prompt or first_message(d)
@@ -136,7 +136,7 @@ def replay(d: Path, first_prompt: str | None) -> list[Any]:
         """Commands a turn started and never finished (it was interrupted): shown as failed where they happened."""
         while pending:
             tool_id, name, args = pending.pop(0)
-            out.append(events.tool_start_update(tool_id, name, args))
+            out.append(events.tool_start_update(tool_id, name, args, terminal=terminal))
             out.append(events.ToolCallProgress(tool_call_id=tool_id, status="failed"))
 
     try:
@@ -172,8 +172,11 @@ def replay(d: Path, first_prompt: str | None) -> list[Any]:
             tool_id, name, args = pending.pop(0)
             output = recorded_output(d, e, str(args.get("command") or ""))
             failed = e.get("killed") or (isinstance(e.get("exit_code"), int) and e["exit_code"] != 0)
-            out.append(events.tool_start_update(tool_id, name, args))
-            out.append(events.tool_end_update(tool_id, name, args, output, "failed" if failed else "completed"))
+            if isinstance(e.get("exit_code"), int) and not e.get("killed"):
+                output = output.rstrip("\n") + f"\n[exit {e['exit_code']}]"
+            out.append(events.tool_start_update(tool_id, name, args, terminal=terminal))
+            out.append(events.tool_end_update(tool_id, name, args, output, "failed" if failed else "completed",
+                                              terminal=terminal))
         elif kind == "transcript_edit":
             n += 1
             out.append(events.ToolCallStart(tool_call_id=f"history-context{n}", kind="think", status="completed",

@@ -93,10 +93,31 @@ def test_translator_run() -> None:
     kinds = [u.session_update for u in out]
     assert kinds == ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "tool_call"]
     start, end, note = out[2], out[3], out[4]
-    assert start.title == "List files" and start.kind == "execute" and start.status == "in_progress"
+    assert start.title == "ls -la" and start.kind == "execute" and start.status == "in_progress"
+    assert start.content[0].content.text == "List files"
     assert end.tool_call_id == start.tool_call_id and end.status == "completed"
-    assert "```sh\nls -la\n```" in end.content[0].content.text
+    assert end.content[0].content.text == "List files"
+    assert "```console\na\n[exit 0, 0.0s]\n```" in end.content[1].content.text
     assert note.kind == "think" and "~5.0K → ~900 tokens" in note.title and "10 → 4 items" in note.title
+
+
+def test_translator_terminal_extension() -> None:
+    t = Translator("r1", compaction=False, terminal=True)
+    [start] = t.translate({"type": "tool_start", "name": "bash", "args": {"command": "false", "description": "Fail"}})
+    [end] = t.translate({"type": "tool_end", "name": "bash", "result": "oops\n[exit 1, 0.0s]"})
+    started = start.model_dump(by_alias=True, exclude_none=True)
+    assert started["title"] == "false"
+    assert started["content"] == [{"type": "terminal", "terminalId": start.tool_call_id}]
+    assert started["_meta"] == {"terminal_info": {"terminal_id": start.tool_call_id}}
+    meta = end.model_dump(by_alias=True, exclude_none=True)["_meta"]
+    assert meta["terminal_output"] == {"terminal_id": start.tool_call_id, "data": "oops\n"}
+    assert meta["terminal_exit"] == {"terminal_id": start.tool_call_id, "exit_code": 1, "signal": None}
+    assert end.status == "failed"
+
+
+def test_split_exit() -> None:
+    assert events.split_exit("a\nb\n[exit 0, 1.2s]\n") == ("a\nb\n", 0)
+    assert events.split_exit("progress\n[killed after 60s timeout]") == ("progress\n[killed after 60s timeout]", None)
 
 
 def test_translator_compaction_capable_client() -> None:

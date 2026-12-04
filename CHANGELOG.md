@@ -5,8 +5,8 @@
 First version.
 
 - ACP v1 agent over stdio that runs `freehand -p - --json` per prompt and `--resume`s the session afterwards.
-- Streamed replies and reasoning; each command as an `execute` tool call titled with the model's description, with
-  its output and exit status; context and cost as `usage_update`; the model's own context edits as
+- Streamed replies and reasoning; each command as an `execute` tool call titled with the command, with its output in
+  a terminal view for clients that render the `_meta.terminal_*` extension (Zed) and its exit status; context and cost as `usage_update`; the model's own context edits as
   `compaction_update` (or a short thread entry for clients without it).
 - Cancellation through SIGINT, so Freehand closes the turn as if the person had interrupted it.
 - Model and reasoning-effort pickers (`session/set_config_option`), filled from `freehand models`.

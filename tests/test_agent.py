@@ -23,7 +23,8 @@ def make(env, conn, **caps) -> FreehandAgent:
     agent.on_connect(conn)
     session = SimpleNamespace(compaction={} if caps.get("compaction") else None,
                               notices={} if caps.get("notices") else None)
-    client = SimpleNamespace(session=session, auth=SimpleNamespace(terminal=caps.get("terminal", False)))
+    client = SimpleNamespace(session=session, auth=SimpleNamespace(terminal=caps.get("terminal", False)),
+                             field_meta={"terminal_output": True} if caps.get("terminal_output") else None)
     run(agent.initialize(protocol_version=1, client_capabilities=client))
     return agent
 
@@ -179,7 +180,7 @@ def test_list_and_load(env, conn) -> None:
     assert listed.sessions[0].title == "First question EDIT"
     users = [u.content.text for u in replayed.of("user_message_chunk")]
     assert users == ["First question EDIT", "Second"]
-    assert replayed.of("tool_call")[0].title == "Say hi"
+    assert replayed.of("tool_call")[0].title == "echo hi"
     shown = replayed.of("tool_call_update")[0].content[-1].content.text
     assert "hi" in shown and "outputs" not in shown and "$ echo hi" not in shown
     assert any("edited its own context" in u.title for u in replayed.of("tool_call"))
@@ -239,7 +240,7 @@ def test_replay_puts_an_interrupted_command_in_its_turn(env, conn) -> None:
         task = asyncio.create_task(agent.prompt(session_id=s.session_id, prompt=text("SLOW one")))
         for _ in range(100):
             await asyncio.sleep(0.05)
-            if conn.of("tool_call") and conn.of("tool_call")[-1].title == "Wait a long time":
+            if conn.of("tool_call") and conn.of("tool_call")[-1].title == "sleep 30":
                 break
         await agent.cancel(session_id=s.session_id)
         assert (await task).stop_reason == "cancelled"
@@ -249,9 +250,9 @@ def test_replay_puts_an_interrupted_command_in_its_turn(env, conn) -> None:
     run(go())
     order = [(u.session_update, getattr(u, "title", None) or getattr(getattr(u, "content", None), "text", None))
              for _, u in replayed.updates if u.session_update in ("user_message_chunk", "tool_call")]
-    assert order == [("user_message_chunk", "First"), ("tool_call", "Say hi"),
-                     ("user_message_chunk", "SLOW one"), ("tool_call", "Wait a long time"),
-                     ("user_message_chunk", "Third"), ("tool_call", "Say hi")]
+    assert order == [("user_message_chunk", "First"), ("tool_call", "echo hi"),
+                     ("user_message_chunk", "SLOW one"), ("tool_call", "sleep 30"),
+                     ("user_message_chunk", "Third"), ("tool_call", "echo hi")]
 
 
 def test_protocol_errors(env, conn) -> None:
@@ -294,3 +295,21 @@ def test_a_closed_session_needs_loading_again(env, conn) -> None:
         return await agent.prompt(session_id=s.session_id, prompt=text("again"))
 
     assert run(go()).stop_reason == "end_turn"
+
+
+def test_terminal_output_for_clients_that_render_it(env, conn) -> None:
+    agent = make(env, conn, terminal_output=True)
+    replayed = type(conn)()
+    other = make(env, replayed, terminal_output=True)
+
+    async def go():
+        s = await agent.new_session(cwd=str(env["work"]))
+        await agent.prompt(session_id=s.session_id, prompt=text("hi"))
+        await other.load_session(cwd=str(env["work"]), session_id=s.session_id)
+
+    run(go())
+    for c in (conn, replayed):
+        end = c.of("tool_call_update")[0].model_dump(by_alias=True, exclude_none=True)
+        assert end["content"][0]["type"] == "terminal"
+        assert end["_meta"]["terminal_output"]["data"] == "hi\n"
+        assert end["_meta"]["terminal_exit"]["exit_code"] == 0

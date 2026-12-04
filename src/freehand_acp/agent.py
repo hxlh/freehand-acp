@@ -87,6 +87,7 @@ class FreehandAgent:
         self.sessions: dict[str, SessionState] = {}
         self.compaction = False                         # the client takes compaction_update
         self.notices = False                            # ... and notice
+        self.terminal_output = False                    # ... and the _meta.terminal_* extension for command output
         self.terminal_auth = False
         self.initialized = False
         self.closed: set[str] = set()                  # closed in this connection: load or resume to use again
@@ -101,6 +102,9 @@ class FreehandAgent:
     async def initialize(self, protocol_version: int, client_capabilities: Any = None, client_info: Any = None,
                          **kwargs: Any) -> InitializeResponse:
         self.initialized = True
+        log.debug("client %s, capabilities %s", client_info, client_capabilities)
+        meta = getattr(client_capabilities, "field_meta", None) or {}
+        self.terminal_output = bool(meta.get("terminal_output") or meta.get("terminal_output_delta"))
         session_caps = getattr(client_capabilities, "session", None)
         self.compaction = getattr(session_caps, "compaction", None) is not None
         self.notices = getattr(session_caps, "notices", None) is not None
@@ -147,7 +151,7 @@ class FreehandAgent:
         state.mcp_servers = len(mcp_servers or [])
         d = freehand.session_dir(record.freehand_id) if record.freehand_id else None
         if d is not None:
-            for update in freehand.replay(d, record.first_prompt):
+            for update in freehand.replay(d, record.first_prompt, terminal=self.terminal_output):
                 await self._send(record.id, update)
             await self._send_usage(record)
         self._load_models()
@@ -242,7 +246,7 @@ class FreehandAgent:
             argv += ["--effort", record.effort]
         run = FreehandRun(argv, record.cwd, message, env=dict(os.environ))
         state.run, state.cancel_requested = run, False
-        translator = Translator(uuid.uuid4().hex[:8], compaction=self.compaction)
+        translator = Translator(uuid.uuid4().hex[:8], compaction=self.compaction, terminal=self.terminal_output)
         try:
             await run.start()
         except FileNotFoundError:

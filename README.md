@@ -16,7 +16,7 @@ moments the model edits its own context. Freehand itself is not changed or impor
 | In the editor | From Freehand |
 |---|---|
 | Streamed reply and reasoning | `text` and `reasoning` events |
-| Each command as an `execute` tool call, titled with the model's own description, then its output and status | `tool_start` / `tool_end` (`[exit N]`, `[killed …]`) |
+| Each command as an `execute` tool call showing the command, its output in a terminal view (clients that support the `_meta.terminal_*` extension, such as Zed) or a code block, and its status | `tool_start` / `tool_end` (`[exit N]`, `[killed …]`) |
 | Context used, window size and cost | the session's meter (`usage_update`) |
 | "The model edited its own context (~48.2K → ~12.0K tokens, 12 → 5 items)" | `context_edit`, as `compaction_update` when the editor supports it, else a short entry in the thread |
 | Stop | SIGINT to Freehand, which interrupts the turn as a person would and keeps the session consistent |
@@ -145,7 +145,9 @@ Alpha (0.1.0), written against Freehand 0.1.1 (JSON event schema 1) and ACP prot
 - **End to end with the real Freehand and model**, driven by the ACP Python SDK's client (`scripts/try_client.py`):
   new session, a command, cancelling a running command, resuming, listing, and loading the session in a new
   connection, with the working directory sent as a Windows path to Freehand in WSL.
-- **Not yet tried inside Zed itself.** The settings above follow Zed's documentation for custom agents.
+- **In Zed 1.31 on Windows, with Freehand in WSL** (the `wsl.exe` setup above): a new thread, a task that edits
+  files and runs tests, command output in Zed's terminal view, a resumed session, and the thread restored after
+  restarting Zed. Cancelling from Zed's stop button is not confirmed yet.
 
 ## Development
 

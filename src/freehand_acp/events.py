@@ -17,6 +17,7 @@ from acp.schema import (
     AgentThoughtChunk,
     ContentToolCallContent,
     SessionUpdateCompactionUpdate,
+    TerminalToolCallContent,
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
@@ -49,13 +50,10 @@ def clip(output: str, limit: int = OUTPUT_LIMIT) -> str:
 
 
 def command_title(args: dict[str, Any]) -> str:
-    """What the client shows for a command: the model's own description, else the command's first line."""
-    description = str(args.get("description") or "").strip()
-    if description:
-        return description
+    """The title of a command: the command itself, which clients such as Zed show as the command's preview. The
+    model's own description goes into the content instead."""
     command = str(args.get("command") or "").strip()
-    first = command.splitlines()[0] if command else "bash"
-    return first if len(first) <= 80 else first[:79] + "…"
+    return command or "bash"
 
 
 def tool_status(output: str) -> str:
@@ -69,24 +67,50 @@ def tool_status(output: str) -> str:
     return "completed"
 
 
-def tool_start_update(tool_call_id: str, name: str, args: dict[str, Any]) -> ToolCallStart:
-    if name == "bash":
-        command = str(args.get("command") or "")
+def split_exit(output: str) -> tuple[str, int | None]:
+    """The output without Freehand's `[exit N, …]` line, and N (None when it was killed or did not say)."""
+    stripped = output.rstrip()
+    m = _EXIT.search(stripped[-200:])
+    if not m:
+        return output, None
+    return stripped[:len(stripped) - len(m.group(0))].rstrip("\n") + "\n", int(m.group(1))
+
+
+def _description(args: dict[str, Any]) -> list[ContentToolCallContent]:
+    description = str(args.get("description") or "").strip()
+    return [ContentToolCallContent(type="content", content=text(description))] if description else []
+
+
+def tool_start_update(tool_call_id: str, name: str, args: dict[str, Any], *, terminal: bool = False) -> ToolCallStart:
+    """A command starting. *terminal*: the client renders the `_meta.terminal_*` extension (Zed and others, the
+    shape codex-acp and claude-agent-acp send), so the output will appear in a terminal view."""
+    if name != "bash":
+        return ToolCallStart(tool_call_id=tool_call_id, title=name, kind="other", status="in_progress",
+                             raw_input=args)
+    if terminal:
         return ToolCallStart(tool_call_id=tool_call_id, title=command_title(args), kind="execute",
                              status="in_progress", raw_input=args,
-                             content=[ContentToolCallContent(type="content", content=text(fenced(command, "sh")))])
-    return ToolCallStart(tool_call_id=tool_call_id, title=name, kind="other", status="in_progress", raw_input=args)
+                             content=[TerminalToolCallContent(type="terminal", terminal_id=tool_call_id)],
+                             field_meta={"terminal_info": {"terminal_id": tool_call_id}})
+    return ToolCallStart(tool_call_id=tool_call_id, title=command_title(args), kind="execute", status="in_progress",
+                         raw_input=args, content=_description(args) or None)
 
 
 def tool_end_update(tool_call_id: str, name: str, args: dict[str, Any], output: str,
-                    status: str | None = None) -> ToolCallProgress:
-    content = []
-    if name == "bash":
-        content.append(ContentToolCallContent(type="content", content=text(fenced(str(args.get("command") or ""),
-                                                                                    "sh"))))
+                    status: str | None = None, *, terminal: bool = False) -> ToolCallProgress:
+    status = status or tool_status(output)
+    if name == "bash" and terminal:
+        data, code = split_exit(output)
+        return ToolCallProgress(
+            tool_call_id=tool_call_id, status=status, raw_output={"output": clip(output)},
+            content=[TerminalToolCallContent(type="terminal", terminal_id=tool_call_id)],
+            field_meta={"terminal_info": {"terminal_id": tool_call_id},
+                        "terminal_output": {"terminal_id": tool_call_id, "data": clip(data)},
+                        "terminal_exit": {"terminal_id": tool_call_id, "exit_code": code, "signal": None}})
+    content = _description(args) if name == "bash" else []
     if output.strip():
-        content.append(ContentToolCallContent(type="content", content=text(fenced(clip(output)))))
-    return ToolCallProgress(tool_call_id=tool_call_id, status=status or tool_status(output), content=content,
+        content.append(ContentToolCallContent(type="content", content=text(fenced(clip(output), "console"))))
+    return ToolCallProgress(tool_call_id=tool_call_id, status=status, content=content,
                             raw_output={"output": clip(output)})
 
 
@@ -111,11 +135,13 @@ def _k(n: float) -> str:
 
 
 class Translator:
-    """Turns the events of one run into updates. *compaction*: the client takes `compaction_update`."""
+    """Turns the events of one run into updates. *compaction*: the client takes `compaction_update`;
+    *terminal*: it renders command output from the `_meta.terminal_*` extension."""
 
-    def __init__(self, run_id: str, *, compaction: bool) -> None:
+    def __init__(self, run_id: str, *, compaction: bool, terminal: bool = False) -> None:
         self.run_id = run_id
         self.compaction = compaction
+        self.terminal = terminal
         self.count = itertools.count(1)
         self.open: deque[tuple[str, str, dict[str, Any]]] = deque()   # (id, name, args) of running tools
         self.session: dict[str, Any] | None = None
@@ -146,15 +172,16 @@ class Translator:
                 args = {"input": args}
             tool_id = self.next_id("tool")
             self.open.append((tool_id, name, args))
-            return [tool_start_update(tool_id, name, args)]
+            return [tool_start_update(tool_id, name, args, terminal=self.terminal)]
         if kind == "tool_end":
             output = str(event.get("result") or "")
             if self.open:
                 tool_id, name, args = self.open.popleft()
             else:                                           # an end without a start: show it on its own
                 tool_id, name, args = self.next_id("tool"), str(event.get("name") or "tool"), {}
-                return [tool_start_update(tool_id, name, args), tool_end_update(tool_id, name, args, output)]
-            return [tool_end_update(tool_id, name, args, output)]
+                return [tool_start_update(tool_id, name, args, terminal=self.terminal),
+                        tool_end_update(tool_id, name, args, output, terminal=self.terminal)]
+            return [tool_end_update(tool_id, name, args, output, terminal=self.terminal)]
         if kind == "context_edit":
             return self.context_note(context_edit_text(event))
         if kind == "compaction_start":
