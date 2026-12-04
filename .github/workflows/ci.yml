@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"        # daily: the ACP SDK and the conformance kit move
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.10", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync
+      - run: uv run pyflakes src tests scripts
+      - run: uv run pytest -q
+
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: uv sync
+      - name: acp-tck (protocol v1) against the adapter and the fake freehand
+        run: |
+          mkdir -p "$RUNNER_TEMP/wd" "$RUNNER_TEMP/fh" "$RUNNER_TEMP/acp"
+          uvx --from git+https://github.com/agentclientprotocol/acp-tck@v0.5.0 acp-tck \
+            --agent-cwd "$RUNNER_TEMP/wd" \
+            --agent-env FREEHAND_ACP_FREEHAND="$PWD/.venv/bin/python $PWD/tests/fake_freehand.py" \
+            --agent-env FREEHAND_HOME="$RUNNER_TEMP/fh" \
+            --agent-env FREEHAND_ACP_HOME="$RUNNER_TEMP/acp" \
+            --report-json tck-report.json \
+            -- "$PWD/.venv/bin/python" -m freehand_acp || true
+          python - <<'PY'
+          import json, sys
+          verdict = json.load(open("tck-report.json"))["verdict"]
+          print(json.dumps(verdict, indent=1))
+          sys.exit(0 if verdict["conformant"] else 1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tck-report
+          path: tck-report.json

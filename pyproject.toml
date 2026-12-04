@@ -1,0 +1,37 @@
+[project]
+name = "freehand-acp"
+version = "0.1.0"
+description = "Use Freehand from Agent Client Protocol (ACP) clients such as Zed. Unofficial adapter."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+keywords = ["acp", "agent-client-protocol", "freehand", "coding-agent", "zed"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development",
+]
+dependencies = ["agent-client-protocol>=1.1,<2"]
+
+[project.urls]
+Homepage = "https://github.com/yophon/freehand-acp"
+Issues = "https://github.com/yophon/freehand-acp/issues"
+
+[project.scripts]
+freehand-acp = "freehand_acp.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pyflakes>=3"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
