@@ -17,6 +17,7 @@ from typing import Any
 
 from freehand_acp import events
 from freehand_acp.events import AgentMessageChunk, AgentThoughtChunk, text
+from freehand_acp.hooks import visible_prompt
 
 _SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -120,7 +121,7 @@ def first_message(d: Path) -> str | None:
         end = task.find("</context>")
         if end >= 0:
             task = task[end + len("</context>"):]
-    return task.strip() or None
+    return visible_prompt(task.strip()) or None
 
 
 def replay(d: Path, first_prompt: str | None, *, terminal: bool = False) -> list[Any]:
@@ -151,7 +152,7 @@ def replay(d: Path, first_prompt: str | None, *, terminal: bool = False) -> list
         kind = e.get("kind")
         if kind == "user" and not e.get("context_only"):
             unfinished()
-            out.append(events.user_text(str(e.get("text") or "")))
+            out.append(events.user_text(visible_prompt(str(e.get("text") or ""))))
         elif kind == "interrupt":
             unfinished()
         elif kind == "assistant" and e.get("text"):

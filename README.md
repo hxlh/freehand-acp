@@ -24,8 +24,8 @@ moments the model edits its own context. Freehand itself is not changed or impor
 | Session history and reload | sessions you started here, and Freehand sessions started in the same folder from the terminal or web UI |
 | Mentions (`@file`), pasted files, images | `@path` in the message, files in `<file>` blocks, images saved to a file the message names |
 
-In keeping with Freehand's design, nothing the model sees is added by the adapter, it never asks for permission
-(Freehand has no approval step), and Freehand runs its own commands rather than the editor's terminal.
+By default the adapter adds nothing to the model input. It never asks for permission (Freehand has no approval
+step), and Freehand runs its own commands rather than the editor's terminal.
 
 ## Requirements
 
@@ -97,6 +97,43 @@ Any client that can start an ACP agent over standard input and output can run `f
 | `FREEHAND_ACP_HOME` | `~/.freehand-acp` | where the adapter keeps its session records and attachments |
 | `FREEHAND_HOME` | `~/.freehand` | Freehand's own home, read for session history and usage |
 | `FREEHAND_ACP_LOG` | `WARNING` | log level of the adapter's messages on standard error |
+
+## Optional turn hooks and OpenViking
+
+Hooks are **off by default**. Configure them in the ACP agent's environment, not in a repository. Set
+`FREEHAND_ACP_OPENVIKING_PLUGIN` to the **absolute path of the trusted, installed Codex OpenViking plugin root**
+(the directory containing `scripts/`); tested with `openviking-memory` 0.11.20. Set `FREEHAND_ACP_OPENVIKING_NODE`
+if the client's process cannot find `node`. No change to Freehand or Codex is needed. The installed scripts use
+OpenViking's existing credential/config resolution (including the active `ovcli.conf` or environment variables).
+They also honor the OpenViking workspace policy and peer scope. Pin the plugin directory to a known version.
+
+- `UserPromptSubmit`: `auto-recall.mjs` receives the plain user text before Freehand starts. The adapter reads
+  `hookSpecificOutput.additionalContext` from stdout, then adds a bounded reference block to the actual Freehand
+  prompt, not to the chat replay. It **is** part of Freehand's local task/transcript and provider input, and future
+  requests can carry it as history. Recall times out after **30 s** by default, then the turn continues without it. The adapter sets `OPENVIKING_RECALL_COMPRESS=0` for this hook unless you set it yourself: the plugin's default
+  compressor launches **Codex**, which is absent or wrong here and can delay recall past the deadline.
+- `Stop`: after a **successful** Freehand turn, the adapter adds the plain user text and final assistant reply to
+  an append-only, Codex-compatible rollout under `$FREEHAND_ACP_HOME/openviking/rollouts/`. It runs
+  `auto-capture.mjs` against that file, not against Freehand's editable transcript. It doesn't copy injected recall,
+  attachments, tool arguments/results or reasoning into the rollout. Text, including anything pasted into the prompt
+  or repeated by the assistant, may be sent to the configured OpenViking server. Do not enable capture for private
+  prompts you don't want to store. `OPENVIKING_AUTO_CAPTURE=0` in the ACP agent environment disables capture **and** the local rollout. A workspace
+  policy can also prevent the plugin from uploading, but that policy is evaluated after the local rollout is written. Plugin state is separated under
+  `$FREEHAND_ACP_HOME/openviking/state/`, but the OpenViking account and memories can be shared with Codex.
+- On an explicit ACP `session/close` of an idle session, `session-end.mjs` asks OpenViking to commit pending memory.
+  `Stop` itself uploads messages and commits at the plugin threshold; killing the client does not guarantee a close
+  notification or an immediate commit. Configure a lower `OPENVIKING_COMMIT_TOKEN_THRESHOLD` if desired (plugin
+  0.11.20 accepts a minimum of 1000). The plugin defaults to writing asynchronously.
+
+For other integrations, `FREEHAND_ACP_PRE_PROMPT_HOOK` and `FREEHAND_ACP_POST_TURN_HOOK` are JSON argv arrays
+(e.g. `["/usr/bin/python3","/home/me/hook.py"]`), executed in the session directory without a shell. Both read one
+JSON object from stdin containing `hook_event_name`, `session_id`, `acp_session_id`, `freehand_session_id` (possibly
+null before the first run), `turn_id`, `cwd`, and `prompt`. `Stop` also receives `status` and `last_assistant_message`;
+its stdout is ignored. `UserPromptSubmit` may return the Codex JSON envelope with `additionalContext`; this is not
+an approval or blocking interface. Timeouts (`FREEHAND_ACP_PRE_HOOK_TIMEOUT_S`, `FREEHAND_ACP_POST_HOOK_TIMEOUT_S`,
+defaults 30 seconds **per hook**) and nonzero exits only log a short diagnostic. Replacing the command with a
+local source checkout in Codeg uses `distribution.uvx.package` = its absolute path and
+`distribution.uvx.cmd` = `freehand-acp`; put the hook settings in `distribution.uvx.env`.
 
 ## Limitations
 

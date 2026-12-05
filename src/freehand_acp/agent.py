@@ -2,8 +2,8 @@
 
 Design choices, in keeping with Freehand's "minimal for the model":
 
-* Nothing the model sees changes. The person's message goes to Freehand as written (mentions as `@path`, attached
-  files and images as paths), and Freehand runs it exactly as `freehand -p` would.
+* By default, the person's message goes to Freehand as written (mentions as `@path`, attached files and images
+  as paths). Opt-in pre-prompt hooks can add reference context.
 * No permission requests: Freehand has no approval step, so the adapter never sends `session/request_permission`.
 * Freehand runs its own commands. The client's file-system and terminal methods are not used; commands are shown as
   `execute` tool calls with the model's own description as the title.
@@ -52,10 +52,10 @@ from acp.schema import (
     UsageUpdate,
 )
 
-from freehand_acp import __version__, events, freehand
+from freehand_acp import __version__, events, freehand, hooks
 from freehand_acp.events import Translator, text
 from freehand_acp.paths import to_local_path
-from freehand_acp.prompt import build_prompt
+from freehand_acp.prompt import build_prompt, prompt_text
 from freehand_acp.runner import FreehandRun
 from freehand_acp.store import SessionRecord, Store, home, new_session_id
 
@@ -74,6 +74,8 @@ _MODEL_NAME = re.compile(r"^[A-Za-z0-9][\w.:/@+-]*$")
 class SessionState:
     record: SessionRecord
     run: FreehandRun | None = None
+    busy: bool = False
+    pre_hook: asyncio.Task[str] | None = None
     cancel_requested: bool = False
     told: set[str] = field(default_factory=set)        # one-time notes already shown in this connection
     mcp_servers: int = 0
@@ -199,8 +201,11 @@ class FreehandAgent:
         self._require_init()
         state = self.sessions.pop(session_id, None)
         self.closed.add(session_id)
-        if state is not None and state.run is not None:
-            await state.run.cancel()
+        if state is not None:
+            was_busy = state.busy
+            await self._cancel(state)
+            if not was_busy:
+                await hooks.session_end("freehand-acp-" + state.record.id, state.record.cwd)
         return CloseSessionResponse()
 
     async def set_config_option(self, config_id: str, session_id: str, value: str | bool,
@@ -226,12 +231,34 @@ class FreehandAgent:
     async def prompt(self, session_id: str, prompt: list[Any], **kwargs: Any) -> PromptResponse:
         self._require_init()
         state = self._state(session_id)
-        record = state.record
-        if state.run is not None and state.run.running:
+        if state.busy:
             raise RequestError.invalid_request({"message": "a prompt is already running in this session"})
+        state.busy, state.cancel_requested = True, False
+        try:
+            return await self._prompt(state, prompt)
+        finally:
+            state.pre_hook = None
+            state.run = None
+            state.busy = False
+
+    async def _prompt(self, state: SessionState, prompt: list[Any]) -> PromptResponse:
+        record = state.record
         message = build_prompt(prompt, home() / "attachments" / record.id)
         if not message:
             return PromptResponse(stop_reason="end_turn")
+        payload = {"session_id": "freehand-acp-" + record.id, "acp_session_id": record.id,
+                   "turn_id": uuid.uuid4().hex, "cwd": record.cwd, "prompt": prompt_text(prompt)}
+        state.pre_hook = asyncio.create_task(hooks.before_prompt({**payload, "hook_event_name": "UserPromptSubmit",
+                                                                 "freehand_session_id": record.freehand_id}))
+        try:
+            context = await state.pre_hook
+        except asyncio.CancelledError:
+            if not state.cancel_requested:
+                raise
+        finally:
+            state.pre_hook = None
+        if state.cancel_requested:
+            return PromptResponse(stop_reason="cancelled")
         resumed = bool(record.freehand_id and freehand.session_dir(record.freehand_id))
         if not resumed:
             record.freehand_id = None
@@ -244,27 +271,25 @@ class FreehandAgent:
             argv += ["--model", record.model]
         if record.effort:
             argv += ["--effort", record.effort]
-        run = FreehandRun(argv, record.cwd, message, env=dict(os.environ))
-        state.run, state.cancel_requested = run, False
+        run = FreehandRun(argv, record.cwd, hooks.with_context(message, context), env=dict(os.environ))
+        state.run = run
         translator = Translator(uuid.uuid4().hex[:8], compaction=self.compaction, terminal=self.terminal_output)
         try:
-            await run.start()
-        except FileNotFoundError:
-            state.run = None
-            raise RequestError(-32603, "Freehand is not installed or not on PATH. Install it "
-                                       "(https://github.com/microsoft/FreeHand) or set FREEHAND_ACP_FREEHAND.")
-        except OSError as exc:
-            state.run = None
-            raise RequestError(-32603, f"Could not start Freehand: {exc}") from None
-        if not resumed and record.title:
-            await self._send(record.id, SessionInfoUpdate(title=record.title))
-        if state.mcp_servers and "mcp" not in state.told:
-            state.told.add("mcp")
-            await self._note(record.id, "MCP servers from the editor are not passed to Freehand",
-                             "Add them to Freehand itself with `freehand mcp add`.")
-        if state.cancel_requested:                    # cancelled while it was starting
-            await run.cancel()
-        try:
+            try:
+                await run.start()
+            except FileNotFoundError:
+                raise RequestError(-32603, "Freehand is not installed or not on PATH. Install it "
+                                   "(https://github.com/microsoft/FreeHand) or set FREEHAND_ACP_FREEHAND.")
+            except OSError as exc:
+                raise RequestError(-32603, f"Could not start Freehand: {exc}") from None
+            if not resumed and record.title:
+                await self._send(record.id, SessionInfoUpdate(title=record.title))
+            if state.mcp_servers and "mcp" not in state.told:
+                state.told.add("mcp")
+                await self._note(record.id, "MCP servers from the editor are not passed to Freehand",
+                                 "Add them to Freehand itself with `freehand mcp add`.")
+            if state.cancel_requested and not run.cancelled:
+                await run.cancel()
             async for event in run.events():
                 for update in translator.translate(event):
                     await self._send(record.id, update)
@@ -294,7 +319,13 @@ class FreehandAgent:
             await self._note(record.id, "Project instructions not loaded",
                              "This folder is not trusted by Freehand, so its AGENTS.md and project skills are left "
                              "out. Run `freehand` in the folder once and trust it.")
-        return await self._finish(record, run, translator, rc)
+        response = await self._finish(record, run, translator, rc)
+        result = translator.result or {}
+        if rc == 0 and not run.cancelled and result.get("status") in ("done", "replied"):
+            await hooks.after_turn({**payload, "hook_event_name": "Stop", "status": result["status"],
+                                    "freehand_session_id": record.freehand_id,
+                                    "last_assistant_message": str(result.get("summary") or "")})
+        return response
 
     async def _finish(self, record: SessionRecord, run: FreehandRun, translator: Translator,
                       rc: int) -> PromptResponse:
@@ -318,10 +349,15 @@ class FreehandAgent:
 
     async def cancel(self, session_id: str, **kwargs: Any) -> None:
         state = self.sessions.get(session_id)
-        if state is None:
-            return
+        if state is not None:
+            await self._cancel(state)
+
+    @staticmethod
+    async def _cancel(state: SessionState) -> None:
         state.cancel_requested = True
-        if state.run is not None:
+        if state.pre_hook is not None:
+            state.pre_hook.cancel()
+        if state.run is not None and state.run.proc is not None:
             await state.run.cancel()
 
     # ---- helpers ------------------------------------------------------------------------------------------------- #

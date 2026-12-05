@@ -37,6 +37,11 @@ def _save(attach_dir: Path, data: bytes, suffix: str) -> Path:
     return path
 
 
+def prompt_text(blocks: list[Any]) -> str:
+    """User text only; never send embedded files or images to a memory hook."""
+    return "".join(str(_get(block, "text", "")) for block in blocks if _get(block, "type") == "text").strip()
+
+
 def build_prompt(blocks: list[Any], attach_dir: Path) -> str:
     """The message for Freehand. Text and mentions keep their order; files and images follow the text."""
     inline: list[tuple[bool, str]] = []

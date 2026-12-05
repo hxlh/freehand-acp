@@ -1,0 +1,16 @@
+{
+  "id": "freehand-openviking",
+  "name": "Freehand + OpenViking",
+  "version": "0.1.0",
+  "distribution": {
+    "uvx": {
+      "package": "/home/hxlh/data/project/freehand-acp",
+      "cmd": "freehand-acp",
+      "env": {
+        "FREEHAND_ACP_FREEHAND": "/home/hxlh/.local/bin/freehand",
+        "FREEHAND_ACP_OPENVIKING_PLUGIN": "/home/hxlh/.codex/plugins/cache/openviking/openviking-memory/0.11.20",
+        "FREEHAND_ACP_OPENVIKING_NODE": "/home/hxlh/.nvm/versions/node/v24.16.0/bin/node"
+      }
+    }
+  }
+}
