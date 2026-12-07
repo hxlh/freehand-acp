@@ -24,12 +24,14 @@ from typing import Any
 from acp import PROTOCOL_VERSION, RequestError
 from acp.schema import (
     AgentCapabilities,
+    AgentMessageChunk,
     AgentThoughtChunk,
     AuthenticateResponse,
     AuthMethodAgent,
     CloseSessionResponse,
     ConfigOptionUpdate,
     Cost,
+    ForkSessionResponse,
     Implementation,
     InitializeResponse,
     ListSessionsResponse,
@@ -42,6 +44,7 @@ from acp.schema import (
     SessionCloseCapabilities,
     SessionConfigOptionSelect,
     SessionConfigSelectOption,
+    SessionForkCapabilities,
     SessionInfo,
     SessionInfoUpdate,
     SessionListCapabilities,
@@ -52,7 +55,7 @@ from acp.schema import (
     UsageUpdate,
 )
 
-from freehand_acp import __version__, events, freehand, hooks
+from freehand_acp import __version__, commands, events, freehand, hooks, native
 from freehand_acp.events import Translator, text
 from freehand_acp.paths import to_local_path
 from freehand_acp.prompt import build_prompt, prompt_text
@@ -76,6 +79,9 @@ class SessionState:
     run: FreehandRun | None = None
     busy: bool = False
     pre_hook: asyncio.Task[str] | None = None
+    command: asyncio.Task[str] | None = None
+    undo_token: str | None = None
+    undo_applying: bool = False
     cancel_requested: bool = False
     told: set[str] = field(default_factory=set)        # one-time notes already shown in this connection
     mcp_servers: int = 0
@@ -126,7 +132,9 @@ class FreehandAgent:
                 prompt_capabilities=PromptCapabilities(image=True, embedded_context=True, audio=False),
                 session_capabilities=SessionCapabilities(list=SessionListCapabilities(),
                                                          resume=SessionResumeCapabilities(),
-                                                         close=SessionCloseCapabilities())),
+                                                         close=SessionCloseCapabilities(),
+                                                         fork=SessionForkCapabilities()
+                                                         if native.interpreter(freehand.command()) else None)),
             auth_methods=auth,
             agent_info=Implementation(name="freehand-acp", title="Freehand", version=__version__))
 
@@ -142,6 +150,7 @@ class FreehandAgent:
         self.store.save(record)
         state = self._activate(record)
         state.mcp_servers = len(mcp_servers or [])
+        await self._send(record.id, commands.available_commands())
         self._load_models()
         return NewSessionResponse(session_id=record.id, config_options=self._config_options(record))
 
@@ -151,9 +160,11 @@ class FreehandAgent:
         record = self._find(session_id, cwd)
         state = self._activate(record)
         state.mcp_servers = len(mcp_servers or [])
+        await self._send(record.id, commands.available_commands())
         d = freehand.session_dir(record.freehand_id) if record.freehand_id else None
         if d is not None:
-            for update in freehand.replay(d, record.first_prompt, terminal=self.terminal_output):
+            for update in freehand.replay(d, record.first_prompt, terminal=self.terminal_output,
+                                          thinking=record.thinking):
                 await self._send(record.id, update)
             await self._send_usage(record)
         self._load_models()
@@ -165,8 +176,45 @@ class FreehandAgent:
         record = self._find(session_id, cwd)
         state = self._activate(record)
         state.mcp_servers = len(mcp_servers or [])
+        await self._send(record.id, commands.available_commands())
         self._load_models()
         return ResumeSessionResponse(config_options=self._config_options(record))
+
+    async def _fork_record(self, record: SessionRecord) -> SessionRecord:
+        data = await commands.native_call(record, "fork")
+        d = freehand.session_dir(data["id"])
+        if d is None:
+            raise commands.CommandError("Freehand did not create a valid fork.")
+        fork = SessionRecord(id=new_session_id(), cwd=record.cwd, client_cwd=record.client_cwd,
+                             freehand_id=d.name, title=freehand.info(d).get("title"), first_prompt=record.first_prompt,
+                             model=record.model, effort=record.effort, thinking=record.thinking)
+        self.store.save(fork)
+        return fork
+
+    async def fork_session(self, session_id: str, cwd: str, cursor_id: str | None = None,
+                           mcp_servers: list[Any] | None = None, **kwargs: Any) -> ForkSessionResponse:
+        self._require_init()
+        meta = kwargs.get("field_meta") or kwargs.get("_meta") or {}
+        if cursor_id or meta.get("jetbrains") or meta.get("forkPoint"):
+            raise RequestError.invalid_params({"message": "Freehand only supports forking the current session tail"})
+        record = self._find(session_id, cwd)
+        if os.path.realpath(record.cwd) != os.path.realpath(self._workdir(cwd)):
+            raise RequestError.invalid_params({"message": "Freehand forks stay in the source working directory"})
+        source = self.sessions.get(record.id) or self._activate(record)
+        if source.busy:
+            raise RequestError.invalid_request({"message": "wait until the source session is idle"})
+        source.busy = True
+        try:
+            fork = await self._fork_record(record)
+        except commands.CommandError as exc:
+            raise RequestError(-32603, str(exc)) from None
+        finally:
+            source.busy = False
+        state = self._activate(fork)
+        state.mcp_servers = len(mcp_servers or [])
+        await self._send(fork.id, commands.available_commands())
+        self._load_models()
+        return ForkSessionResponse(session_id=fork.id, config_options=self._config_options(fork))
 
     async def list_sessions(self, cwd: str | None = None, cursor: str | None = None,
                             **kwargs: Any) -> ListSessionsResponse:
@@ -215,13 +263,17 @@ class FreehandAgent:
         record = state.record
         choice = None if value in (DEFAULT, "", None) else str(value)
         if config_id == "model":
-            if choice is not None and not _MODEL_NAME.match(choice):
+            if choice is not None and not _MODEL_NAME.fullmatch(choice):
                 raise RequestError.invalid_params({"message": f"not a model name: {choice!r}"})
             record.model = choice
         elif config_id == "effort":
             if choice is not None and choice not in freehand.EFFORTS:
                 raise RequestError.invalid_params({"message": f"unknown effort: {choice!r}"})
             record.effort = choice
+        elif config_id == "thinking":
+            if choice not in ("full", "titles", "off"):
+                raise RequestError.invalid_params({"message": "thinking must be full, titles, or off"})
+            record.thinking = choice
         else:
             raise RequestError.invalid_params({"message": f"unknown option: {config_id!r}"})
         self.store.save(record)
@@ -235,11 +287,86 @@ class FreehandAgent:
             raise RequestError.invalid_request({"message": "a prompt is already running in this session"})
         state.busy, state.cancel_requested = True, False
         try:
+            command = commands.match(prompt)
+            if command is not None:
+                return await self._command(state, *command)
+            state.undo_token = None
             return await self._prompt(state, prompt)
         finally:
             state.pre_hook = None
             state.run = None
             state.busy = False
+
+    async def _command(self, state: SessionState, name: str, argument: str) -> PromptResponse:
+        state.command = asyncio.create_task(self._execute_command(state, name, argument))
+        try:
+            result = await state.command
+        except commands.CommandError as exc:
+            result = str(exc)
+        except asyncio.CancelledError:
+            if not state.cancel_requested:
+                raise
+            return PromptResponse(stop_reason="cancelled")
+        finally:
+            state.command = None
+        if state.cancel_requested:
+            return PromptResponse(stop_reason="cancelled")
+        await self._send(state.record.id, AgentMessageChunk(content=text(result)))
+        return PromptResponse(stop_reason="end_turn")
+
+    async def _execute_command(self, state: SessionState, name: str, arg: str) -> str:
+        record = state.record
+        if name in ("model", "effort", "thinking"):
+            if arg:
+                try:
+                    options = await self.set_config_option(name, record.id, arg)
+                except RequestError:
+                    raise commands.CommandError(f"Usage: `/{name} {commands.COMMANDS[name][1]}`.") from None
+                await self._send(record.id, ConfigOptionUpdate(config_options=options.config_options))
+            option = next(opt for opt in self._config_options(record) if opt.id == name)
+            configured = next((item.name for item in option.options if item.value == option.current_value),
+                              option.current_value)
+            return f"{option.name}: **{configured}**. This applies to this session only."
+        if name == "rename":
+            if not arg or len(arg) > 160 or not arg.isprintable():
+                return "Usage: `/rename TITLE` (up to 160 printable characters)."
+            if commands.session_dir(record) is not None:
+                await commands.native_call(record, "rename", argument=arg)
+            record.title = arg
+            self.store.save(record)
+            await self._send(record.id, SessionInfoUpdate(title=arg))
+            return "Session renamed."
+        if name == "fork":
+            if arg:
+                return "Usage: `/fork` (current session tail only)."
+            fork = await self._fork_record(record)
+            return ("Forked the transcript into a separate Freehand session. This conversation and its files "
+                    "are unchanged. Open the new session from history (reload the session list if needed), "
+                    "or use Codeg's fork action to open a branch directly.\n\n" + commands.fenced(fork.title or "Untitled (branch)"))
+        if name == "undo":
+            if not arg:
+                state.undo_token = None
+                preview = await commands.native_call(record, "undo_preview")
+                if not preview["files"]:
+                    return "No file changes from the last checkpoint to undo."
+                state.undo_token = preview["commit"]
+                return ("Files to restore (conversation is not rewound):\n\n" + commands.files_text(preview["files"])
+                        + f"\n\nConfirm with `/undo confirm {state.undo_token}`.")
+            token = state.undo_token
+            if token is None or arg != f"confirm {token}":
+                return "Run `/undo` first, then use the exact confirmation command it displays."
+            state.undo_token = None
+            state.undo_applying = True
+            apply = asyncio.create_task(commands.native_call(record, "undo", commit=token))
+            try:
+                restored = await asyncio.shield(apply)
+            except asyncio.CancelledError:
+                await apply  # Do not terminate Freehand in the middle of restoring the worktree.
+                raise
+            finally:
+                state.undo_applying = False
+            return "Restored files:\n\n" + commands.files_text(restored["files"]) if restored["files"] else "No files restored."
+        return await commands.execute(record, name, arg)
 
     async def _prompt(self, state: SessionState, prompt: list[Any]) -> PromptResponse:
         record = state.record
@@ -264,7 +391,8 @@ class FreehandAgent:
             record.freehand_id = None
             record.first_prompt = message
             record.title = record.title or title_from(message)
-        argv = [*freehand.command(), "-p", "-", "--json"]
+        executable = freehand.command()
+        argv = [*(native.argv_for(executable, "run") or executable), "-p", "-", "--json"]
         if resumed:
             argv += ["--resume", str(record.freehand_id)]
         if record.model:
@@ -290,10 +418,17 @@ class FreehandAgent:
                                  "Add them to Freehand itself with `freehand mcp add`.")
             if state.cancel_requested and not run.cancelled:
                 await run.cancel()
+            reasoning_marker = False
             async for event in run.events():
-                for update in translator.translate(event):
-                    await self._send(record.id, update)
                 kind = event.get("type")
+                if kind == "model_call":
+                    reasoning_marker = False
+                for update in translator.translate(event):
+                    if kind != "reasoning" or record.thinking == "full":
+                        await self._send(record.id, update)
+                    elif record.thinking == "titles" and not reasoning_marker:
+                        await self._send(record.id, AgentThoughtChunk(content=text("Reasoning summary hidden.\n")))
+                        reasoning_marker = True
                 if kind == "session" and event.get("id"):
                     record.freehand_id = str(event["id"])
                     self.store.save(record)
@@ -357,6 +492,8 @@ class FreehandAgent:
         state.cancel_requested = True
         if state.pre_hook is not None:
             state.pre_hook.cancel()
+        if state.command is not None and not state.undo_applying:
+            state.command.cancel()
         if state.run is not None and state.run.proc is not None:
             await state.run.cancel()
 
@@ -449,6 +586,9 @@ class FreehandAgent:
                 current_value=record.effort or DEFAULT,
                 options=[SessionConfigSelectOption(value=DEFAULT, name=f"Default ({default_effort})"),
                          *[SessionConfigSelectOption(value=e, name=e) for e in freehand.EFFORTS]]),
+            SessionConfigOptionSelect(
+                type="select", id="thinking", name="Reasoning summaries", current_value=record.thinking,
+                options=[SessionConfigSelectOption(value=mode, name=mode) for mode in ("full", "titles", "off")]),
         ]
 
     def _load_models(self) -> None:

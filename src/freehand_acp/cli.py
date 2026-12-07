@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from freehand_acp.agent import FreehandAgent
     try:
-        asyncio.run(run_agent(FreehandAgent()))
+        asyncio.run(run_agent(FreehandAgent(), use_unstable_protocol=True))
     except KeyboardInterrupt:
         return 130
     return 0

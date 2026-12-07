@@ -41,6 +41,7 @@ class SessionRecord:
     first_prompt: str | None = None            # Freehand keeps the first message inside task.md with its context
     model: str | None = None                   # chosen in the client; None leaves Freehand's own choice
     effort: str | None = None
+    thinking: str = "full"
     created: float = field(default_factory=time.time)
     updated: float = field(default_factory=time.time)
 

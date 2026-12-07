@@ -98,6 +98,40 @@ Any client that can start an ACP agent over standard input and output can run `f
 | `FREEHAND_HOME` | `~/.freehand` | Freehand's own home, read for session history and usage |
 | `FREEHAND_ACP_LOG` | `WARNING` | log level of the adapter's messages on standard error |
 
+## Slash commands
+
+Send a command as a single line without attachments or mentions. Adapter commands do not call the model or run the
+adapter's turn hooks. Unrecognized commands still go to Freehand as regular prompts.
+
+| Command | Behavior in ACP |
+| --- | --- |
+| `/help` | Lists available commands and client/terminal equivalents. |
+| `/model [NAME\|default]`, `/effort [LEVEL\|default]` | Read or change the current session's config and update the client's selectors. Provider and global Freehand defaults are unchanged. |
+| `/thinking [full\|titles\|off]` | Controls future reasoning updates: full summaries, a short marker, or no summary events. Does not change reasoning effort, stored Freehand history, or messages already shown by the client. |
+| `/rename TITLE`, `/status`, `/usage` | Rename this session, show its configuration, or show usage recorded locally. |
+| `/skills`, `/mcp [SERVER]` | List the skills reported by `freehand skills`, list MCP servers, or list a configured server's tools without calling them. |
+| `/copy [N]`, `/copy code [N [BLOCK]]` | Put the selected reply or code block in the chat for the client's Copy button. It does not write to the browser clipboard directly. |
+| `/context` | Return the host path of the editable Freehand transcript. Use a host editor while the session is idle; the adapter does not launch `$EDITOR` or send the transcript body to chat. |
+| `/fork` (alias `/branch`) | Make a separate copy of the current transcript, not the workspace. The slash command leaves the current conversation in place. Clients such as Codeg can also open a branch with ACP `session/fork` (tail only). |
+| `/diff [all] [PATH]` | Compare files against the last checkpoint (first with `all`), optionally restricted to a relative path. Includes changes made outside the model turn; this is a file comparison, not proof of authorship. |
+| `/undo` → `/undo confirm TOKEN` | Preview and then restore files from the last successful, owned checkpoint. Refuses later edits to affected files and overlapping checkpoints; does not rewind chat, model context or memories. Run this only when other processes are not modifying the workspace. |
+| `/export [html\|md]` | Save the native export to `$FREEHAND_ACP_HOME/exports/` (default `~/.freehand-acp/exports/`) and return the host path. No custom paths. May include hook context and tool output not shown in ACP. |
+| `/login` | Points to ACP terminal authentication or `freehand login` on the host. Never paste credentials into chat. |
+
+`/new` (`/clear`), `/resume`, `/quit` (`/exit`), `/theme`, `/vim`, `/mouse`, and `/logout` give client or host-terminal
+instructions when typed manually. They are not listed as executable ACP actions: an agent cannot switch the
+client's conversation, close its UI, change browser settings, or reproduce its terminal key/mouse features.
+Freehand logout affects shared credentials and stays in the host terminal.
+
+Native operations and per-turn snapshots use the existing Freehand Python runtime (tested with Freehand 0.1.2 on
+Linux; Git is needed for snapshots). Standard `uv`, `pipx`, and `pip` Freehand entry points with a Python shebang
+are discovered automatically. Set `FREEHAND_ACP_NATIVE_PYTHON` to an absolute path to the Python that can import
+Freehand if your CLI is wrapped or otherwise cannot be detected. No extra Freehand package is installed in the
+ACP environment. Older ACP turns have no adapter checkpoints: send a new ordinary message before using file
+history. Snapshots follow Freehand's exclusions (including ignored files and some large files); they are not backups.
+Only file changes between checkpoints are tracked, not external side effects. User-defined prompt templates and
+Freehand web-only controls are not part of this built-in terminal command mapping.
+
 ## Optional turn hooks and OpenViking
 
 Hooks are **off by default**. Configure them in the ACP agent's environment, not in a repository. Set

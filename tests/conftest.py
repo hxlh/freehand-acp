@@ -35,7 +35,8 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     work = tmp_path / "work"
     work.mkdir()
     # Tests opt into their own hooks; never run hooks inherited from the real ACP client.
-    for key in ("FREEHAND_ACP_OPENVIKING_PLUGIN", "FREEHAND_ACP_PRE_PROMPT_HOOK", "FREEHAND_ACP_POST_TURN_HOOK"):
+    for key in ("FREEHAND_ACP_OPENVIKING_PLUGIN", "FREEHAND_ACP_PRE_PROMPT_HOOK", "FREEHAND_ACP_POST_TURN_HOOK",
+                "FREEHAND_ACP_NATIVE_PYTHON"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("FREEHAND_HOME", str(fh_home))
     monkeypatch.setenv("FREEHAND_ACP_HOME", str(acp_home))

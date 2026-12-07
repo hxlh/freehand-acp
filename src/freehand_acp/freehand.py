@@ -124,7 +124,31 @@ def first_message(d: Path) -> str | None:
     return visible_prompt(task.strip()) or None
 
 
-def replay(d: Path, first_prompt: str | None, *, terminal: bool = False) -> list[Any]:
+def replies(d: Path) -> list[str]:
+    # Preserve native journal rewind semantics; hooks and tool output are not replies.
+    out: list[str] = []
+    starts: list[int] = [0] if not info(d).get("interactive", True) else []
+    try:
+        with (d / "log" / "journal.jsonl").open(encoding="utf-8") as journal:
+            for line in journal:
+                try:
+                    entry = json.loads(line)
+                    kind = entry.get("kind")
+                    if kind == "user" and not (entry.get("queued") or entry.get("context_only")):
+                        starts.append(len(out))
+                    elif kind == "assistant" and entry.get("text"):
+                        out.append(str(entry["text"]))
+                    elif kind == "rewind" and 0 <= (idx := int(entry.get("users") or 0)) < len(starts):
+                        del out[starts[idx]:]
+                        del starts[idx:]
+                except (ValueError, AttributeError):
+                    continue
+    except OSError:
+        pass
+    return out
+
+
+def replay(d: Path, first_prompt: str | None, *, terminal: bool = False, thinking: str = "full") -> list[Any]:
     """The conversation so far as updates, from the session's journal."""
     out: list[Any] = []
     first = first_prompt or first_message(d)
@@ -157,7 +181,7 @@ def replay(d: Path, first_prompt: str | None, *, terminal: bool = False) -> list
             unfinished()
         elif kind == "assistant" and e.get("text"):
             out.append(AgentMessageChunk(content=text(str(e["text"]))))
-        elif kind == "reasoning" and e.get("text"):
+        elif thinking == "full" and kind == "reasoning" and e.get("text"):
             out.append(AgentThoughtChunk(content=text(str(e["text"]))))
         elif kind == "tool_call":
             n += 1

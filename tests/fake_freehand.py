@@ -36,6 +36,14 @@ def main(argv: list[str]) -> int:
     if argv and argv[0] == "models":
         print("fake-model-a\nfake-model-b")
         return 0
+    if argv[:2] == ["sessions", "export"]:
+        if not (HOME / "sessions" / argv[2]).is_dir():
+            return 1
+        print("<html>Fake export</html>" if "--html" in argv else "# Fake export", flush=True)
+        mode = os.environ.get("FAKE_FH_EXPORT")
+        if mode == "slow":
+            time.sleep(60)
+        return 2 if mode == "fail" else 0
     resume = argv[argv.index("--resume") + 1] if "--resume" in argv else None
     if "NOAUTH" in task:
         print("Not signed in with ChatGPT (`freehand login`).", file=sys.stderr)

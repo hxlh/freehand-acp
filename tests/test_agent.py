@@ -103,7 +103,7 @@ def test_model_and_effort_options(env, conn) -> None:
         return ids, resp
 
     ids, resp = run(go())
-    assert ids == ["model", "effort"]
+    assert ids == ["model", "effort", "thinking"]
     assert next(o for o in resp.config_options if o.id == "model").current_value == "fake-model-b"
     argv = prompts(env)[0]["argv"]
     assert argv[argv.index("--model") + 1] == "fake-model-b" and argv[argv.index("--effort") + 1] == "low"

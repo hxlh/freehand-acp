@@ -42,6 +42,14 @@ def prompt_text(blocks: list[Any]) -> str:
     return "".join(str(_get(block, "text", "")) for block in blocks if _get(block, "type") == "text").strip()
 
 
+def standalone_text(blocks: list[Any]) -> str:
+    """Slash commands must occupy a single line and have no attachments or mentions."""
+    if any(_get(block, "type") != "text" for block in blocks):
+        return ""
+    value = prompt_text(blocks)
+    return value if len(value.splitlines()) == 1 else ""
+
+
 def build_prompt(blocks: list[Any], attach_dir: Path) -> str:
     """The message for Freehand. Text and mentions keep their order; files and images follow the text."""
     inline: list[tuple[bool, str]] = []
